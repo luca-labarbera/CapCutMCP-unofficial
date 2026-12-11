@@ -1,9 +1,9 @@
 # 导入必要的模块
-import pyJianYingDraft as draft
+import capcut_draft as draft
 import time
-from util import generate_draft_url, url_to_hash, build_draft_asset_path
+from util import url_to_hash, build_draft_asset_path
 from typing import Optional, Dict, Tuple, List
-from pyJianYingDraft import exceptions, Audio_scene_effect_type, Tone_effect_type, Speech_to_song_type, CapCut_Voice_filters_effect_type,CapCut_Voice_characters_effect_type,CapCut_Speech_to_song_effect_type, trange
+from capcut_draft import exceptions, Audio_scene_effect_type, Tone_effect_type, Speech_to_song_type, CapCut_Voice_filters_effect_type,CapCut_Voice_characters_effect_type,CapCut_Speech_to_song_effect_type, trange
 from create_draft import get_or_create_draft
 from settings.local import IS_CAPCUT_ENV
 
@@ -147,5 +147,5 @@ def add_audio_track(
     
     return {
         "draft_id": draft_id,
-        "draft_url": generate_draft_url(draft_id)
+
     }

@@ -1,9 +1,8 @@
-import pyJianYingDraft as draft
-from pyJianYingDraft import exceptions
+import capcut_draft as draft
+from capcut_draft import exceptions
 from create_draft import get_or_create_draft
 from typing import Optional, Dict, List
 
-from util import generate_draft_url
 
 def add_video_keyframe_impl(
     draft_id: Optional[str] = None,
@@ -101,7 +100,7 @@ def add_video_keyframe_impl(
         
         result = {
             "draft_id": draft_id,
-            "draft_url": generate_draft_url(draft_id)
+
         }
         
         # If in batch mode, return the number of added keyframes

@@ -1,11 +1,11 @@
-import pyJianYingDraft as draft
+import capcut_draft as draft
 from settings.local import IS_CAPCUT_ENV
-from util import generate_draft_url, hex_to_rgb
-from pyJianYingDraft import trange, Font_type
+from util import hex_to_rgb
+from capcut_draft import trange, Font_type
 from typing import Optional, List  # add List type hint
-from pyJianYingDraft import exceptions
+from capcut_draft import exceptions
 from create_draft import get_or_create_draft
-from pyJianYingDraft.text_segment import TextBubble, TextEffect, TextStyleRange
+from capcut_draft.text_segment import TextBubble, TextEffect, TextStyleRange
 
 def add_text_impl(
     text: str,
@@ -209,7 +209,7 @@ def add_text_impl(
     if fixed_height > 0:
         pixel_fixed_height = int(fixed_height * script.height)
     
-    # Convert line_spacing and letter_spacing to pyJianYingDraft integer units
+    # Convert line_spacing and letter_spacing to capcut_draft integer units
     mapped_line_spacing = int(line_spacing * 20) if line_spacing <= 2.0 else int(line_spacing)
     mapped_letter_spacing = int(letter_spacing * 20) if letter_spacing <= 2.0 else int(letter_spacing)
     mapped_align = 1 if align in (1, "center") else (0 if align in (0, "left") else 2)
@@ -244,7 +244,7 @@ def add_text_impl(
         for style_range in text_styles:
             # 验证范围有效性
             if style_range.start < 0 or style_range.end > len(text) or style_range.start >= style_range.end:
-                raise ValueError(f"无效的文本范围: [{style_range.start}, {style_range.end}), 文本长度: {len(text)}")
+                raise ValueError(f"Invalid text range [{style_range.start}, {style_range.end}) for text length {len(text)}.")
             
             # 应用样式到特定文本范围
             text_segment.add_text_style(style_range)
@@ -285,5 +285,5 @@ def add_text_impl(
 
     return {
         "draft_id": draft_id,
-        "draft_url": generate_draft_url(draft_id)
+
     }

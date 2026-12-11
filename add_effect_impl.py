@@ -1,8 +1,7 @@
-from pyJianYingDraft import trange, Video_scene_effect_type, Video_character_effect_type, CapCut_Video_scene_effect_type, CapCut_Video_character_effect_type, exceptions
-import pyJianYingDraft as draft
+from capcut_draft import trange, Video_scene_effect_type, Video_character_effect_type, CapCut_Video_scene_effect_type, CapCut_Video_character_effect_type, exceptions
+import capcut_draft as draft
 from typing import Optional, Dict, List, Union, Literal
 from create_draft import get_or_create_draft
-from util import generate_draft_url
 from settings import IS_CAPCUT_ENV
 
 def add_effect_impl(
@@ -86,5 +85,5 @@ def add_effect_impl(
 
     return {
         "draft_id": draft_id,
-        "draft_url": generate_draft_url(draft_id)
+
     }

@@ -1,8 +1,7 @@
 import os
-import pyJianYingDraft as draft
+import capcut_draft as draft
 import shutil
-from util import zip_draft, build_draft_asset_path
-from oss import upload_to_oss
+from util import build_draft_asset_path
 from typing import Dict, Literal
 from draft_cache import DRAFT_CACHE
 from save_task_cache import DRAFT_TASKS, get_task_status, update_tasks_cache, update_task_field, increment_task_field, update_task_fields, create_task
@@ -16,10 +15,8 @@ import uuid
 import threading
 from collections import OrderedDict
 import time
-import requests # Import requests for making HTTP calls
 import logging
 # Import configuration
-from settings import IS_UPLOAD_DRAFT
 from draft_profiles import get_draft_profile, write_profile_content
 
 # --- Get your Logger instance ---
@@ -40,8 +37,8 @@ def build_asset_path(draft_folder: str, draft_id: str, asset_type: str, material
     """
     return build_draft_asset_path(draft_folder, draft_id, asset_type, material_name)
 
-def save_draft_background(draft_id, draft_folder, task_id, project_name=None, auto_deploy=True):
-    """Background save draft to OSS and auto-deploy to CapCut desktop"""
+def save_draft_background(draft_id, draft_folder, task_id):
+    """Write a standalone local draft and collect its explicitly added assets."""
     try:
         # Get draft information from global cache
         if draft_id not in DRAFT_CACHE:
@@ -171,6 +168,7 @@ def save_draft_background(draft_id, draft_folder, task_id, project_name=None, au
             logger.info(f"Starting concurrent download of {len(download_tasks)} files...")
             
             # Use thread pool for concurrent downloads, maximum concurrency of 16
+            failed_files = []
             with ThreadPoolExecutor(max_workers=16) as executor:
                 # Submit all download tasks
                 future_to_task = {
@@ -183,6 +181,8 @@ def save_draft_background(draft_id, draft_folder, task_id, project_name=None, au
                     task = future_to_task[future]
                     try:
                         local_path = future.result()
+                        if not local_path:
+                            raise OSError("Media download or copy failed")
                         downloaded_paths.append(local_path)
                         
                         # Update task status - only update completed files count
@@ -200,7 +200,10 @@ def save_draft_background(draft_id, draft_folder, task_id, project_name=None, au
                         logger.info(f"Task {task_id}: Successfully downloaded {task['type']} file, progress {download_progress}.")
                     except Exception as e:
                         logger.error(f"Task {task_id}: Download {task['type']} file failed: {str(e)}", exc_info=True)
-                        # Continue processing other files, don't interrupt the entire process
+                        failed_files.append(str(task['args'][0]))
+
+            if failed_files:
+                raise OSError("Could not save media: " + ", ".join(sorted(failed_files)))
             
             logger.info(f"Task {task_id}: Concurrent download completed, downloaded {len(downloaded_paths)} files in total.")
         
@@ -212,70 +215,9 @@ def save_draft_background(draft_id, draft_folder, task_id, project_name=None, au
         written_files = write_profile_content(draft_profile, draft_dir, script.dumps(draft_profile))
         logger.info(f"Draft information has been saved to {[str(path) for path in written_files]}.")
 
-        draft_url = ""
-        # Only upload draft information when IS_UPLOAD_DRAFT is True
-        if IS_UPLOAD_DRAFT:
-            # Update task status - Start compressing draft
-            update_task_field(task_id, "progress", 80)
-            update_task_field(task_id, "message", "Compressing draft files")
-            logger.info(f"Task {task_id} progress 80%: Compressing draft files.")
-            
-            # Compress the entire draft directory
-            zip_path = zip_draft(draft_id)
-            logger.info(f"Draft directory {os.path.join(current_dir, draft_id)} has been compressed to {zip_path}.")
-            
-            # Update task status - Start uploading to OSS
-            update_task_field(task_id, "progress", 90)
-            update_task_field(task_id, "message", "Uploading to cloud storage")
-            logger.info(f"Task {task_id} progress 90%: Uploading to cloud storage.")
-            
-            # Upload to OSS
-            draft_url = upload_to_oss(zip_path)
-            logger.info(f"Draft archive has been uploaded to OSS, URL: {draft_url}")
-            update_task_field(task_id, "draft_url", draft_url)
-
-            # Clean up temporary files
-            if os.path.exists(os.path.join(current_dir, draft_id)):
-                shutil.rmtree(os.path.join(current_dir, draft_id))
-                logger.info(f"Cleaned up temporary draft folder: {os.path.join(current_dir, draft_id)}")
-
-    
-        # Update task status - Completed
-        update_task_field(task_id, "status", "completed")
-        update_task_field(task_id, "progress", 100)
-        update_task_field(task_id, "message", "Draft creation completed")
-        logger.info(f"Task {task_id} completed, draft URL: {draft_url}")
-
-        # Auto-deploy to CapCut Desktop projects directory
-        deployed_path = None
-        if auto_deploy or project_name:
-            target_name = project_name or draft_id
-            capcut_projects_dir = None
-            if os.name == 'nt':
-                p = os.path.expandvars(r"%LOCALAPPDATA%\CapCut\User Data\Projects\com.lveditor.draft")
-                if os.path.exists(p):
-                    capcut_projects_dir = p
-            else:
-                mac_p = os.path.expanduser('~/Library/Containers/com.lemon.lvpro/Data/Documents/JianyingPro/User Data/Projects/com.lveditor.draft')
-                if os.path.exists(mac_p):
-                    capcut_projects_dir = mac_p
-
-            if capcut_projects_dir:
-                try:
-                    dest_dir = os.path.join(capcut_projects_dir, target_name)
-                    if os.path.exists(dest_dir):
-                        shutil.rmtree(dest_dir)
-                    shutil.copytree(draft_dir, dest_dir)
-                    # Clear any stale .locked file in destination
-                    lock_f = os.path.join(dest_dir, ".locked")
-                    if os.path.exists(lock_f):
-                        os.remove(lock_f)
-                    logger.info(f"Auto-deployed draft to CapCut directory: {dest_dir}")
-                    deployed_path = dest_dir
-                except Exception as ex:
-                    logger.error(f"Failed to auto-deploy draft to CapCut: {str(ex)}")
-
-        return draft_url if IS_UPLOAD_DRAFT else (deployed_path or draft_dir)
+        update_task_fields(task_id, status="completed", progress=100,
+                           message="Draft creation completed")
+        return os.path.abspath(draft_dir)
 
     except Exception as e:
         # Update task status - Failed
@@ -288,9 +230,8 @@ def save_draft_background(draft_id, draft_folder, task_id, project_name=None, au
 def query_task_status(task_id: str):
     return get_task_status(task_id)
 
-def save_draft_impl(draft_id: str, draft_folder: str = None, project_name: str = None, auto_deploy: bool = True) -> Dict[str, str]:
-    """Start a background task to save the draft"""
-    logger.info(f"Received save draft request: draft_id={draft_id}, draft_folder={draft_folder}, project_name={project_name}, auto_deploy={auto_deploy}")
+def save_draft_impl(draft_id: str, draft_folder: str = None) -> Dict[str, str]:
+    """Save a draft and report the resulting path or actual error."""
     try:
         # Generate a unique task ID
         task_id = draft_id
@@ -298,18 +239,11 @@ def save_draft_impl(draft_id: str, draft_folder: str = None, project_name: str =
         logger.info(f"Task {task_id} has been created.")
         
         # Changed to synchronous execution
-        return {
-            "success": True,
-            "draft_url": save_draft_background(draft_id, draft_folder, task_id, project_name=project_name, auto_deploy=auto_deploy)
-            }
+        location = save_draft_background(draft_id, draft_folder, task_id)
+        if not location:
+            return {"success": False, "error": get_task_status(task_id)["message"]}
+        return {"success": True, "draft_url": location}
 
-        # # Start a background thread to execute the task
-        # thread = threading.Thread(
-        #     target=save_draft_background,
-        #     args=(draft_id, draft_folder, task_id)
-        # )
-        # thread.start()
-        
     except Exception as e:
         logger.error(f"Failed to start save draft task {draft_id}: {str(e)}", exc_info=True)
         return {
@@ -558,185 +492,3 @@ def update_media_metadata(script, task_id=None):
             logger.info(f"Processing {len(track.pending_keyframes)} pending keyframes in track {track_name}...")
             track.process_pending_keyframes()
             logger.info(f"Pending keyframes in track {track_name} have been processed.")
-
-def query_script_impl(draft_id: str, force_update: bool = True):
-    """
-    Query draft script object, with option to force refresh media metadata
-    
-    :param draft_id: Draft ID
-    :param force_update: Whether to force refresh media metadata, default is True
-    :return: Script object
-    """
-    # Get draft information from global cache
-    if draft_id not in DRAFT_CACHE:
-        logger.warning(f"Draft {draft_id} does not exist in cache.")
-        return None
-        
-    script = DRAFT_CACHE[draft_id]
-    logger.info(f"Retrieved draft {draft_id} from cache.")
-    
-    # If force_update is True, force refresh media metadata
-    if force_update:
-        logger.info(f"Force refreshing media metadata for draft {draft_id}.")
-        update_media_metadata(script)
-    
-    # Return script object
-    return script
-
-def download_script(draft_id: str, draft_folder: str = None, script_data: Dict = None) -> Dict[str, str]:
-    """Downloads the draft script and its associated media assets.
-
-    This function fetches the script object from a remote API,
-    then iterates through its materials (audios, videos, images)
-    to download them to the specified draft folder. It also updates
-    task status and progress throughout the process.
-
-    :param draft_id: The ID of the draft to download.
-    :param draft_folder: The base folder where the draft's assets will be stored.
-                         If None, assets will be stored directly under a folder named
-                         after the draft_id in the current working directory.
-    :return: A dictionary indicating success and, if successful, the URL where the draft
-             would eventually be saved (though this function primarily focuses on download).
-             If failed, it returns an error message.
-    """
-
-    logger.info(f"Starting to download draft: {draft_id} to folder: {draft_folder}")
-    # Copy template to target directory
-    draft_profile = get_draft_profile()
-    template_path = os.path.join("./", draft_profile.template_dir)
-    new_draft_path = os.path.join(draft_folder, draft_id)
-    if os.path.exists(new_draft_path):
-        logger.warning(f"Deleting existing draft target folder: {new_draft_path}")
-        shutil.rmtree(new_draft_path)
-
-    # Copy draft folder
-    shutil.copytree(template_path, new_draft_path)
-    
-    try:
-        # 1. Fetch the script from the remote endpoint
-        if script_data is None:
-            query_url = "https://cut-jianying-vdvswivepm.cn-hongkong.fcapp.run/query_script"
-            headers = {"Content-Type": "application/json"}
-            payload = {"draft_id": draft_id}
-
-            logger.info(f"Attempting to get script for draft ID: {draft_id} from {query_url}.")
-            response = requests.post(query_url, headers=headers, json=payload)
-            response.raise_for_status()  # Raise an exception for HTTP errors (4xx or 5xx)
-            
-            script_data = json.loads(response.json().get('output'))
-            logger.info(f"Successfully retrieved script data for draft {draft_id}.")
-        else:
-            logger.info(f"Using provided script_data, skipping remote retrieval.")
-
-        # Collect download tasks
-        download_tasks = []
-        
-        # Collect audio download tasks
-        audios = script_data.get('materials',{}).get('audios',[])
-        if audios:
-            for audio in audios:
-                remote_url = audio['remote_url']
-                material_name = audio['name']
-                # Use helper function to build path
-                if draft_folder:
-                    audio['path']=build_asset_path(draft_folder, draft_id, "audio", material_name)
-                    logger.debug(f"Local path for audio {material_name}: {audio['path']}")
-                if not remote_url:
-                    logger.warning(f"Audio file {material_name} has no remote_url, skipping download.")
-                    continue
-                
-                # Add audio download task
-                download_tasks.append({
-                    'type': 'audio',
-                    'func': download_file,
-                    'args': (remote_url, audio['path']),
-                    'material': audio
-                })
-        
-        # Collect video and image download tasks
-        videos = script_data['materials']['videos']
-        if videos:
-            for video in videos:
-                remote_url = video['remote_url']
-                material_name = video['material_name']
-                
-                if video['type'] == 'photo':
-                    # Use helper function to build path
-                    if draft_folder:
-                        video['path'] = build_asset_path(draft_folder, draft_id, "image", material_name)
-                    if not remote_url:
-                        logger.warning(f"Image file {material_name} has no remote_url, skipping download.")
-                        continue
-                    
-                    # Add image download task
-                    download_tasks.append({
-                        'type': 'image',
-                        'func': download_file,
-                        'args': (remote_url, video['path']),
-                        'material': video
-                    })
-                
-                elif video['type'] == 'video':
-                    # Use helper function to build path
-                    if draft_folder:
-                        video['path'] = build_asset_path(draft_folder, draft_id, "video", material_name)
-                    if not remote_url:
-                        logger.warning(f"Video file {material_name} has no remote_url, skipping download.")
-                        continue
-                    
-                    # Add video download task
-                    download_tasks.append({
-                        'type': 'video',
-                        'func': download_file,
-                        'args': (remote_url, video['path']),
-                        'material': video
-                    })
-
-        # Execute all download tasks concurrently
-        downloaded_paths = []
-        completed_files = 0
-        if download_tasks:
-            logger.info(f"Starting concurrent download of {len(download_tasks)} files...")
-            
-            # Use thread pool for concurrent downloads, maximum concurrency of 16
-            with ThreadPoolExecutor(max_workers=16) as executor:
-                # Submit all download tasks
-                future_to_task = {
-                    executor.submit(task['func'], *task['args']): task 
-                    for task in download_tasks
-                }
-                
-                # Wait for all tasks to complete
-                for future in as_completed(future_to_task):
-                    task = future_to_task[future]
-                    try:
-                        local_path = future.result()
-                        downloaded_paths.append(local_path)
-                        
-                        # Update task status - only update completed files count
-                        completed_files += 1
-                        logger.info(f"Downloaded {completed_files}/{len(download_tasks)} files.")
-                    except Exception as e:
-                        logger.error(f"Failed to download {task['type']} file {task['args'][0]}: {str(e)}", exc_info=True)
-                        logger.error("Download failed.")
-                        # Continue processing other files, don't interrupt the entire process
-            
-            logger.info(f"Concurrent download completed, downloaded {len(downloaded_paths)} files in total.")
-        
-        """Write draft file content to file"""
-        write_profile_content(draft_profile, os.path.join(draft_folder, draft_id), json.dumps(script_data, ensure_ascii=False))
-        logger.info(f"Draft has been saved.")
-
-        # No draft_url for download, but return success
-        return {"success": True, "message": f"Draft {draft_id} and its assets downloaded successfully"}
-
-    except requests.exceptions.RequestException as e:
-        logger.error(f"API request failed: {e}", exc_info=True)
-        return {"success": False, "error": f"Failed to fetch script from API: {str(e)}"}
-    except Exception as e:
-        logger.error(f"Unexpected error during download: {e}", exc_info=True)
-        return {"success": False, "error": f"An unexpected error occurred: {str(e)}"}
-
-if __name__ == "__main__":
-    print('hello')
-    download_script("dfd_cat_1751012163_a7e8c315",'/Users/sunguannan/Movies/JianyingPro/User Data/Projects/com.lveditor.draft')

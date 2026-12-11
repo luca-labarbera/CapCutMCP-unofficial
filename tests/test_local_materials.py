@@ -17,7 +17,7 @@ def test_video_material_local_path_passed_as_remote_url_keeps_usable_path(tmp_pa
     always pass the caller-supplied video_url through as remote_url. When that
     value is actually a local filesystem path (not http/https), the material
     must still end up with a usable local `path`, not `path=""`."""
-    from pyJianYingDraft import Video_material
+    from capcut_draft import Video_material
 
     video_path = _make_video_file(tmp_path)
 
@@ -38,7 +38,7 @@ def test_video_material_local_path_passed_as_remote_url_keeps_usable_path(tmp_pa
 
 
 def test_video_material_true_http_remote_url_still_blanks_path():
-    from pyJianYingDraft import Video_material
+    from capcut_draft import Video_material
 
     material = Video_material(
         material_type="video",
@@ -56,7 +56,7 @@ def test_video_material_true_http_remote_url_still_blanks_path():
 
 
 def test_video_material_nonexistent_local_path_blanks_path():
-    from pyJianYingDraft import Video_material
+    from capcut_draft import Video_material
 
     material = Video_material(
         material_type="video",
@@ -71,7 +71,7 @@ def test_video_material_nonexistent_local_path_blanks_path():
 
 
 def test_audio_material_local_path_passed_as_remote_url_keeps_usable_path(tmp_path):
-    from pyJianYingDraft import Audio_material
+    from capcut_draft import Audio_material
 
     audio_path = tmp_path / "voice.mp3"
     audio_path.write_bytes(b"not real audio, just needs to exist")
@@ -88,7 +88,7 @@ def test_audio_material_local_path_passed_as_remote_url_keeps_usable_path(tmp_pa
 
 
 def test_audio_material_true_http_remote_url_still_blanks_path():
-    from pyJianYingDraft import Audio_material
+    from capcut_draft import Audio_material
 
     material = Audio_material(
         remote_url="https://example.com/voice.mp3",

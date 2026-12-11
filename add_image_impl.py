@@ -1,11 +1,11 @@
 import uuid
-import pyJianYingDraft as draft
+import capcut_draft as draft
 import time
 from settings.local import IS_CAPCUT_ENV
-from util import generate_draft_url, url_to_hash, build_draft_asset_path
-from pyJianYingDraft import trange, Clip_settings
+from util import url_to_hash, build_draft_asset_path
+from capcut_draft import trange, Clip_settings
 from typing import Optional, Dict
-from pyJianYingDraft import exceptions
+from capcut_draft import exceptions
 from create_draft import get_or_create_draft
 
 def add_image_impl(
@@ -234,5 +234,5 @@ def add_image_impl(
     
     return {
         "draft_id": draft_id,
-        "draft_url": generate_draft_url(draft_id)
+
     }

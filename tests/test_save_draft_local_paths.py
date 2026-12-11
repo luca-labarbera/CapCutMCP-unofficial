@@ -41,9 +41,8 @@ def test_save_draft_sets_replace_path_for_video_without_draft_folder(monkeypatch
     DRAFT_CACHE[draft_id] = script
     create_task(draft_id)
 
-    monkeypatch.setattr(save_draft_impl, "get_draft_profile", lambda: get_draft_profile("jianying_pro_10"))
+    monkeypatch.setattr(save_draft_impl, "get_draft_profile", lambda: get_draft_profile("capcut_legacy"))
     monkeypatch.setattr(save_draft_impl, "update_media_metadata", lambda script, task_id=None: None)
-    monkeypatch.setattr(save_draft_impl, "IS_UPLOAD_DRAFT", False)
 
     try:
         save_draft_impl.save_draft_background(draft_id, None, draft_id)
@@ -88,9 +87,8 @@ def test_save_draft_sets_replace_path_for_audio_without_draft_folder(monkeypatch
     DRAFT_CACHE[draft_id] = script
     create_task(draft_id)
 
-    monkeypatch.setattr(save_draft_impl, "get_draft_profile", lambda: get_draft_profile("jianying_pro_10"))
+    monkeypatch.setattr(save_draft_impl, "get_draft_profile", lambda: get_draft_profile("capcut_legacy"))
     monkeypatch.setattr(save_draft_impl, "update_media_metadata", lambda script, task_id=None: None)
-    monkeypatch.setattr(save_draft_impl, "IS_UPLOAD_DRAFT", False)
 
     try:
         save_draft_impl.save_draft_background(draft_id, None, draft_id)

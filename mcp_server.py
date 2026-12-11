@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
-CapCut API MCP Server (Complete Version)
+CapCutMCP-unofficial
 
-完整版本的MCP服务器，集成所有CapCut API接口
 """
 
 import sys
@@ -11,14 +10,19 @@ import json
 import traceback
 import io
 import contextlib
+import math
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+from jsonschema import Draft202012Validator
+from reel_schemas import REEL_TOOLS
 
-# 添加项目根目录到Python路径
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# 导入CapCut API功能
 try:
     from create_draft import get_or_create_draft
+    from create_reels import create_reels, inspect_draft
+    from capcut_local import install_saved_draft
+    from draft_cache import DRAFT_CACHE
     from add_text_impl import add_text_impl
     from add_video_track import add_video_track
     from add_audio_track import add_audio_track
@@ -29,242 +33,270 @@ try:
     from add_video_keyframe_impl import add_video_keyframe_impl
     from get_duration_impl import get_video_duration
     from save_draft_impl import save_draft_impl
-    from pyJianYingDraft.text_segment import TextStyleRange
+    from multi_timeline import combine_timelines
+    from capcut_draft.text_segment import TextStyleRange
     CAPCUT_AVAILABLE = True
 except ImportError as e:
     print(f"Warning: Could not import CapCut modules: {e}", file=sys.stderr)
     CAPCUT_AVAILABLE = False
 
-# 完整的工具定义
 TOOLS = [
     {
         "name": "create_draft",
-        "description": "创建新的CapCut草稿",
+        "description": "Create an empty draft. Use its ID for subsequent edits in this MCP session.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "width": {"type": "integer", "default": 1080, "description": "视频宽度"},
-                "height": {"type": "integer", "default": 1920, "description": "视频高度"}
+                "width": {"type": "integer", "default": 1080, "description": "Canvas width in pixels."},
+                "height": {"type": "integer", "default": 1920, "description": "Canvas height in pixels."}
             }
         }
     },
     {
         "name": "add_video",
-        "description": "添加视频到草稿，支持转场、蒙版、背景模糊等效果",
+        "description": "Add a clip to an existing draft. For local multi-reel editing use create_reels.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "video_url": {"type": "string", "description": "视频URL"},
-                "draft_id": {"type": "string", "description": "草稿ID"},
-                "start": {"type": "number", "default": 0, "description": "开始时间（秒）"},
-                "end": {"type": "number", "description": "结束时间（秒）"},
-                "target_start": {"type": "number", "default": 0, "description": "目标开始时间（秒）"},
-                "width": {"type": "integer", "default": 1080, "description": "视频宽度"},
-                "height": {"type": "integer", "default": 1920, "description": "视频高度"},
-                "transform_x": {"type": "number", "default": 0, "description": "X轴位置"},
-                "transform_y": {"type": "number", "default": 0, "description": "Y轴位置"},
-                "scale_x": {"type": "number", "default": 1, "description": "X轴缩放"},
-                "scale_y": {"type": "number", "default": 1, "description": "Y轴缩放"},
-                "speed": {"type": "number", "default": 1.0, "description": "播放速度"},
-                "track_name": {"type": "string", "default": "main", "description": "轨道名称"},
-                "volume": {"type": "number", "default": 1.0, "description": "音量"},
-                "transition": {"type": "string", "description": "转场类型"},
-                "transition_duration": {"type": "number", "default": 0.5, "description": "转场时长"},
-                "mask_type": {"type": "string", "description": "蒙版类型"},
-                "background_blur": {"type": "integer", "description": "背景模糊级别(1-4)"}
+                "video_url": {"type": "string", "description": "Absolute path or URL of the video source."},
+                "draft_id": {"type": "string", "description": "ID returned by create_draft in this MCP session."},
+                "start": {"type": "number", "default": 0, "description": "Start inside the source, in seconds."},
+                "end": {"type": "number", "description": "End inside the source, in seconds. Omit to use the file duration."},
+                "target_start": {"type": "number", "default": 0, "description": "Placement on the draft timeline, in seconds."},
+                "width": {"type": "integer", "default": 1080, "description": "Canvas width in pixels."},
+                "height": {"type": "integer", "default": 1920, "description": "Canvas height in pixels."},
+                "transform_x": {"type": "number", "default": 0, "description": "Transform x."},
+                "transform_y": {"type": "number", "default": 0, "description": "Transform y."},
+                "scale_x": {"type": "number", "default": 1, "description": "Scale x."},
+                "scale_y": {"type": "number", "default": 1, "description": "Scale y."},
+                "speed": {"type": "number", "default": 1.0, "description": "Playback speed multiplier."},
+                "track_name": {"type": "string", "default": "main", "description": "Name of the timeline track."},
+                "volume": {"type": "number", "default": 1.0, "description": "Audio volume multiplier."},
+                "transition": {"type": "string", "description": "Transition."},
+                "transition_duration": {"type": "number", "default": 0.5, "description": "Transition duration."},
+                "mask_type": {"type": "string", "description": "Mask type."},
+                "background_blur": {"type": "integer", "description": "Background blur level from 1 to 4."}
             },
             "required": ["video_url"]
         }
     },
     {
         "name": "add_audio",
-        "description": "添加音频到草稿，支持音效处理",
+        "description": "Add a source audio clip or music to an existing draft.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "audio_url": {"type": "string", "description": "音频URL"},
-                "draft_id": {"type": "string", "description": "草稿ID"},
-                "start": {"type": "number", "default": 0, "description": "开始时间（秒）"},
-                "end": {"type": "number", "description": "结束时间（秒）"},
-                "target_start": {"type": "number", "default": 0, "description": "目标开始时间（秒）"},
-                "volume": {"type": "number", "default": 1.0, "description": "音量"},
-                "speed": {"type": "number", "default": 1.0, "description": "播放速度"},
-                "track_name": {"type": "string", "default": "audio_main", "description": "轨道名称"},
-                "width": {"type": "integer", "default": 1080, "description": "视频宽度"},
-                "height": {"type": "integer", "default": 1920, "description": "视频高度"}
+                "audio_url": {"type": "string", "description": "Absolute path or URL of the audio source."},
+                "draft_id": {"type": "string", "description": "ID returned by create_draft in this MCP session."},
+                "start": {"type": "number", "default": 0, "description": "Start inside the source, in seconds."},
+                "end": {"type": "number", "description": "End inside the source, in seconds. Omit to use the file duration."},
+                "target_start": {"type": "number", "default": 0, "description": "Placement on the draft timeline, in seconds."},
+                "volume": {"type": "number", "default": 1.0, "description": "Audio volume multiplier."},
+                "speed": {"type": "number", "default": 1.0, "description": "Playback speed multiplier."},
+                "track_name": {"type": "string", "default": "audio_main", "description": "Name of the timeline track."},
+                "width": {"type": "integer", "default": 1080, "description": "Canvas width in pixels."},
+                "height": {"type": "integer", "default": 1920, "description": "Canvas height in pixels."}
             },
             "required": ["audio_url"]
         }
     },
     {
         "name": "add_image",
-        "description": "添加图片到草稿，支持动画、转场、蒙版等效果",
+        "description": "Place an image over a time range in an existing draft.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "image_url": {"type": "string", "description": "图片URL"},
-                "draft_id": {"type": "string", "description": "草稿ID"},
-                "start": {"type": "number", "default": 0, "description": "开始时间（秒）"},
-                "end": {"type": "number", "default": 3.0, "description": "结束时间（秒）"},
-                "width": {"type": "integer", "default": 1080, "description": "视频宽度"},
-                "height": {"type": "integer", "default": 1920, "description": "视频高度"},
-                "transform_x": {"type": "number", "default": 0, "description": "X轴位置"},
-                "transform_y": {"type": "number", "default": 0, "description": "Y轴位置"},
-                "scale_x": {"type": "number", "default": 1, "description": "X轴缩放"},
-                "scale_y": {"type": "number", "default": 1, "description": "Y轴缩放"},
-                "track_name": {"type": "string", "default": "main", "description": "轨道名称"},
-                "intro_animation": {"type": "string", "description": "入场动画"},
-                "outro_animation": {"type": "string", "description": "出场动画"},
-                "transition": {"type": "string", "description": "转场类型"},
-                "mask_type": {"type": "string", "description": "蒙版类型"}
+                "image_url": {"type": "string", "description": "Absolute path or URL of the image source."},
+                "draft_id": {"type": "string", "description": "ID returned by create_draft in this MCP session."},
+                "start": {"type": "number", "default": 0, "description": "Start time in seconds."},
+                "end": {"type": "number", "default": 3.0, "description": "End time in seconds."},
+                "width": {"type": "integer", "default": 1080, "description": "Canvas width in pixels."},
+                "height": {"type": "integer", "default": 1920, "description": "Canvas height in pixels."},
+                "transform_x": {"type": "number", "default": 0, "description": "Transform x."},
+                "transform_y": {"type": "number", "default": 0, "description": "Transform y."},
+                "scale_x": {"type": "number", "default": 1, "description": "Scale x."},
+                "scale_y": {"type": "number", "default": 1, "description": "Scale y."},
+                "track_name": {"type": "string", "default": "main", "description": "Name of the timeline track."},
+                "intro_animation": {"type": "string", "description": "Intro animation."},
+                "outro_animation": {"type": "string", "description": "Outro animation."},
+                "transition": {"type": "string", "description": "Transition."},
+                "mask_type": {"type": "string", "description": "Mask type."}
             },
             "required": ["image_url"]
         }
     },
     {
         "name": "add_text",
-        "description": "添加文本到草稿，支持文本多样式、文字阴影和文字背景",
+        "description": "Place an editable text overlay on the timeline.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "text": {"type": "string", "description": "文本内容"},
-                "start": {"type": "number", "description": "开始时间（秒）"},
-                "end": {"type": "number", "description": "结束时间（秒）"},
-                "draft_id": {"type": "string", "description": "草稿ID"},
-                "font_color": {"type": "string", "default": "#ffffff", "description": "字体颜色"},
-                "font_size": {"type": "integer", "default": 24, "description": "字体大小"},
-                "shadow_enabled": {"type": "boolean", "default": False, "description": "是否启用文字阴影"},
-                "shadow_color": {"type": "string", "default": "#000000", "description": "阴影颜色"},
-                "shadow_alpha": {"type": "number", "default": 0.8, "description": "阴影透明度"},
-                "shadow_angle": {"type": "number", "default": 315.0, "description": "阴影角度"},
-                "shadow_distance": {"type": "number", "default": 5.0, "description": "阴影距离"},
-                "shadow_smoothing": {"type": "number", "default": 0.0, "description": "阴影平滑度"},
-                "background_color": {"type": "string", "description": "背景颜色"},
-                "background_alpha": {"type": "number", "default": 1.0, "description": "背景透明度"},
-                "background_style": {"type": "integer", "default": 0, "description": "背景样式"},
-                "background_round_radius": {"type": "number", "default": 0.0, "description": "背景圆角半径"},
-                "text_styles": {"type": "array", "description": "文本多样式配置列表"}
+                "text": {"type": "string", "description": "Text."},
+                "start": {"type": "number", "description": "Start time in seconds."},
+                "end": {"type": "number", "description": "End time in seconds."},
+                "draft_id": {"type": "string", "description": "ID returned by create_draft in this MCP session."},
+                "font_color": {"type": "string", "default": "#ffffff", "description": "Font color."},
+                "font_size": {"type": "number", "default": 8.0, "description": "Font size."},
+                "shadow_enabled": {"type": "boolean", "default": False, "description": "Shadow enabled."},
+                "shadow_color": {"type": "string", "default": "#000000", "description": "Shadow color."},
+                "shadow_alpha": {"type": "number", "default": 0.9, "description": "Shadow alpha."},
+                "shadow_angle": {"type": "number", "default": -45.0, "description": "Shadow angle."},
+                "shadow_distance": {"type": "number", "default": 5.0, "description": "Shadow distance."},
+                "shadow_smoothing": {"type": "number", "default": 0.15, "description": "Shadow smoothing."},
+                "background_color": {"type": "string", "description": "Background color."},
+                "background_alpha": {"type": "number", "default": 0.0, "description": "Background alpha."},
+                "background_style": {"type": "integer", "default": 1, "description": "Background style."},
+                "background_round_radius": {"type": "number", "default": 0.0, "description": "Background round radius."},
+                "text_styles": {"type": "array", "description": "Text styles."}
             },
             "required": ["text", "start", "end"]
         }
     },
     {
         "name": "add_subtitle",
-        "description": "添加字幕到草稿，支持SRT文件和样式设置",
+        "description": "Import an SRT into an existing draft as editable text cues.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "srt_path": {"type": "string", "description": "SRT字幕文件路径或URL"},
-                "draft_id": {"type": "string", "description": "草稿ID"},
-                "track_name": {"type": "string", "default": "subtitle", "description": "轨道名称"},
-                "time_offset": {"type": "number", "default": 0, "description": "时间偏移（秒）"},
-                "font": {"type": "string", "description": "字体"},
-                "font_size": {"type": "number", "default": 8.0, "description": "字体大小"},
-                "font_color": {"type": "string", "default": "#FFFFFF", "description": "字体颜色"},
-                "bold": {"type": "boolean", "default": False, "description": "是否粗体"},
-                "italic": {"type": "boolean", "default": False, "description": "是否斜体"},
-                "underline": {"type": "boolean", "default": False, "description": "是否下划线"},
-                "border_width": {"type": "number", "default": 0.0, "description": "边框宽度"},
-                "border_color": {"type": "string", "default": "#000000", "description": "边框颜色"},
-                "background_color": {"type": "string", "default": "#000000", "description": "背景颜色"},
-                "background_alpha": {"type": "number", "default": 0.0, "description": "背景透明度"},
-                "transform_x": {"type": "number", "default": 0.0, "description": "X轴位置"},
-                "transform_y": {"type": "number", "default": -0.8, "description": "Y轴位置"},
-                "width": {"type": "integer", "default": 1080, "description": "视频宽度"},
-                "height": {"type": "integer", "default": 1920, "description": "视频高度"}
+                "srt_path": {"type": "string", "description": "Absolute SRT path, HTTP(S) URL, or inline SRT text."},
+                "draft_id": {"type": "string", "description": "ID returned by create_draft in this MCP session."},
+                "track_name": {"type": "string", "default": "subtitle", "description": "Name of the timeline track."},
+                "time_offset": {"type": "number", "default": 0, "description": "Offset from the subtitle timestamps in seconds."},
+                "font": {"type": "string", "description": "Font."},
+                "font_size": {"type": "number", "default": 8.0, "description": "Font size."},
+                "font_color": {"type": "string", "default": "#FFFFFF", "description": "Font color."},
+                "bold": {"type": "boolean", "default": False, "description": "Bold."},
+                "italic": {"type": "boolean", "default": False, "description": "Italic."},
+                "underline": {"type": "boolean", "default": False, "description": "Underline."},
+                "border_width": {"type": "number", "default": 0.0, "description": "Border width."},
+                "border_color": {"type": "string", "default": "#000000", "description": "Border color."},
+                "background_color": {"type": "string", "default": "#000000", "description": "Background color."},
+                "background_alpha": {"type": "number", "default": 0.0, "description": "Background alpha."},
+                "transform_x": {"type": "number", "default": 0.0, "description": "Transform x."},
+                "transform_y": {"type": "number", "default": -0.8, "description": "Transform y."},
+                "width": {"type": "integer", "default": 1080, "description": "Canvas width in pixels."},
+                "height": {"type": "integer", "default": 1920, "description": "Canvas height in pixels."}
             },
             "required": ["srt_path"]
         }
     },
     {
         "name": "add_effect",
-        "description": "添加特效到草稿",
+        "description": "Apply a CapCut effect over a timeline range.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "effect_type": {"type": "string", "description": "特效类型名称"},
+                "effect_type": {"type": "string", "description": "Effect type."},
                 "effect_category": {"type": "string", "enum": ["scene", "character"], "default": "scene", "description": "Effect category the effect_type is looked up in"},
-                "draft_id": {"type": "string", "description": "草稿ID"},
-                "start": {"type": "number", "default": 0, "description": "开始时间（秒）"},
-                "end": {"type": "number", "default": 3.0, "description": "结束时间（秒）"},
-                "track_name": {"type": "string", "default": "effect_01", "description": "轨道名称"},
-                "params": {"type": "array", "description": "特效参数列表"},
-                "width": {"type": "integer", "default": 1080, "description": "视频宽度"},
-                "height": {"type": "integer", "default": 1920, "description": "视频高度"}
+                "draft_id": {"type": "string", "description": "ID returned by create_draft in this MCP session."},
+                "start": {"type": "number", "default": 0, "description": "Start time in seconds."},
+                "end": {"type": "number", "default": 3.0, "description": "End time in seconds."},
+                "track_name": {"type": "string", "default": "effect_01", "description": "Name of the timeline track."},
+                "params": {"type": "array", "description": "Params."},
+                "width": {"type": "integer", "default": 1080, "description": "Canvas width in pixels."},
+                "height": {"type": "integer", "default": 1920, "description": "Canvas height in pixels."}
             },
             "required": ["effect_type"]
         }
     },
     {
         "name": "add_sticker",
-        "description": "添加贴纸到草稿",
+        "description": "Place a CapCut sticker using its resource ID.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "resource_id": {"type": "string", "description": "贴纸资源ID"},
-                "draft_id": {"type": "string", "description": "草稿ID"},
-                "start": {"type": "number", "description": "开始时间（秒）"},
-                "end": {"type": "number", "description": "结束时间（秒）"},
-                "transform_x": {"type": "number", "default": 0, "description": "X轴位置"},
-                "transform_y": {"type": "number", "default": 0, "description": "Y轴位置"},
-                "scale_x": {"type": "number", "default": 1.0, "description": "X轴缩放"},
-                "scale_y": {"type": "number", "default": 1.0, "description": "Y轴缩放"},
-                "alpha": {"type": "number", "default": 1.0, "description": "透明度"},
-                "rotation": {"type": "number", "default": 0.0, "description": "旋转角度"},
-                "track_name": {"type": "string", "default": "sticker_main", "description": "轨道名称"},
-                "width": {"type": "integer", "default": 1080, "description": "视频宽度"},
-                "height": {"type": "integer", "default": 1920, "description": "视频高度"}
+                "resource_id": {"type": "string", "description": "Resource id."},
+                "draft_id": {"type": "string", "description": "ID returned by create_draft in this MCP session."},
+                "start": {"type": "number", "description": "Start time in seconds."},
+                "end": {"type": "number", "description": "End time in seconds."},
+                "transform_x": {"type": "number", "default": 0, "description": "Transform x."},
+                "transform_y": {"type": "number", "default": 0, "description": "Transform y."},
+                "scale_x": {"type": "number", "default": 1.0, "description": "Scale x."},
+                "scale_y": {"type": "number", "default": 1.0, "description": "Scale y."},
+                "alpha": {"type": "number", "default": 1.0, "description": "Alpha."},
+                "rotation": {"type": "number", "default": 0.0, "description": "Rotation."},
+                "track_name": {"type": "string", "default": "sticker_main", "description": "Name of the timeline track."},
+                "width": {"type": "integer", "default": 1080, "description": "Canvas width in pixels."},
+                "height": {"type": "integer", "default": 1920, "description": "Canvas height in pixels."}
             },
             "required": ["resource_id", "start", "end"]
         }
     },
     {
         "name": "add_video_keyframe",
-        "description": "添加视频关键帧，支持位置、缩放、旋转、透明度等属性动画",
+        "description": "Add either one keyframe or a batch of keyframes to a video track.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "draft_id": {"type": "string", "description": "草稿ID"},
-                "track_name": {"type": "string", "default": "main", "description": "轨道名称"},
-                "property_type": {"type": "string", "description": "关键帧属性类型(position_x, position_y, rotation, scale_x, scale_y, uniform_scale, alpha, saturation, contrast, brightness, volume)"},
-                "time": {"type": "number", "default": 0.0, "description": "关键帧时间点（秒）"},
-                "value": {"type": "string", "description": "关键帧值"},
-                "property_types": {"type": "array", "description": "批量模式：关键帧属性类型列表"},
-                "times": {"type": "array", "description": "批量模式：关键帧时间点列表"},
-                "values": {"type": "array", "description": "批量模式：关键帧值列表"}
+                "draft_id": {"type": "string", "description": "ID returned by create_draft in this MCP session."},
+                "track_name": {"type": "string", "default": "main", "description": "Name of the timeline track."},
+                "property_type": {"type": "string", "description": "Keyframe property, for example position_x, scale_x, rotation or alpha."},
+                "time": {"type": "number", "default": 0.0, "description": "Time."},
+                "value": {"type": "string", "description": "Value."},
+                "property_types": {"type": "array", "description": "Property types."},
+                "times": {"type": "array", "description": "Times."},
+                "values": {"type": "array", "description": "Values."}
             }
         }
     },
     {
         "name": "get_video_duration",
-        "description": "获取视频时长",
+        "description": "Probe the media duration in seconds using ffprobe.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "video_url": {"type": "string", "description": "视频URL"}
+                "video_url": {"type": "string", "description": "Absolute path or URL of the video source."}
             },
             "required": ["video_url"]
         }
     },
     {
-        "name": "save_draft",
-        "description": "保存草稿",
+        "name": "combine_timelines",
+        "description": "Combine saved single-timeline CapCut drafts into a new project with multiple named timelines. Source drafts remain unchanged.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "draft_id": {"type": "string", "description": "草稿ID"},
-                "project_name": {"type": "string", "description": "Project name shown in CapCut; also triggers deploy into CapCut's drafts folder"},
+                "draft_paths": {"type": "array", "items": {"type": "string"}, "minItems": 2},
+                "output_path": {"type": "string", "description": "New output directory, outside the source drafts"},
+                "names": {"type": "array", "items": {"type": "string"}, "minItems": 2}
+            },
+            "required": ["draft_paths", "output_path", "names"]
+        }
+    },
+    {
+        "name": "save_draft",
+        "description": "Save an existing draft. Set auto_deploy to register it in the local Mac CapCut library.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "draft_id": {"type": "string", "description": "ID returned by create_draft in this MCP session."},
+                "project_name": {"type": "string", "description": "Name to use in CapCut when auto_deploy is true."},
                 "draft_folder": {"type": "string", "description": "Folder to generate the draft in (default: the repo directory)"},
-                "auto_deploy": {"type": "boolean", "description": "Copy the draft into CapCut's drafts folder (default true)"}
+                "auto_deploy": {"type": "boolean", "default": False, "description": "Register the draft in the macOS CapCut Desktop library."}
             },
             "required": ["draft_id"]
         }
     }
-]
+] + REEL_TOOLS
+
+for tool in TOOLS:
+    schema = tool["inputSchema"]
+    fields = schema["properties"]
+    if "draft_id" in fields and "draft_id" not in schema.setdefault("required", []):
+        schema["required"].append("draft_id")
+    for field in ("width", "height"):
+        if field in fields:
+            fields[field]["minimum"] = 1
+    for field in ("start", "end", "target_start"):
+        if field in fields:
+            fields[field]["minimum"] = 0
+    if "speed" in fields:
+        fields["speed"]["exclusiveMinimum"] = 0
+
+VALIDATORS = {tool["name"]: Draft202012Validator(tool["inputSchema"]) for tool in TOOLS}
 
 @contextlib.contextmanager
 def capture_stdout():
-    """捕获标准输出，防止CapCut API的调试信息干扰JSON响应"""
     old_stdout = sys.stdout
     sys.stdout = io.StringIO()
     try:
@@ -273,7 +305,6 @@ def capture_stdout():
         sys.stdout = old_stdout
 
 def convert_text_styles(text_styles_data):
-    """将字典格式的text_styles转换为TextStyleRange对象列表"""
     if not text_styles_data:
         return None
     
@@ -296,15 +327,43 @@ def convert_text_styles(text_styles_data):
         return None
 
 def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-    """执行具体的工具"""
     try:
-        print(f"[DEBUG] Executing tool: {tool_name} with args: {arguments}", file=sys.stderr)
-        
         if not CAPCUT_AVAILABLE:
             return {"success": False, "error": "CapCut modules not available"}
-        
-        # 捕获标准输出，防止调试信息干扰
+        if tool_name not in VALIDATORS:
+            return {"success": False, "error": f"Unknown tool: {tool_name}"}
+        if not isinstance(arguments, dict):
+            return {"success": False, "error": "Tool arguments must be a JSON object."}
+        arguments = dict(arguments)
+        if tool_name == "add_subtitle":
+            keys = [key for key in ("srt_path", "srt_url", "srt") if key in arguments]
+            if len(keys) > 1:
+                return {"success": False, "error": "Pass a single subtitle input as srt_path."}
+            if keys:
+                arguments["srt_path"] = arguments.pop(keys[0])
+        error = next(VALIDATORS[tool_name].iter_errors(arguments), None)
+        if error is not None:
+            field = ".".join(map(str, error.absolute_path))
+            return {"success": False, "error": f"{field}: {error.message}" if field else error.message}
+        if "draft_id" in arguments and arguments["draft_id"] not in DRAFT_CACHE:
+            return {"success": False, "error": f"Draft ID not found in this MCP session: {arguments['draft_id']}"}
+
         with capture_stdout() as captured:
+            if tool_name in ("add_video", "add_audio") and arguments.get("end") is None:
+                duration = arguments.get("duration")
+                if duration is None:
+                    key = "video_url" if tool_name == "add_video" else "audio_url"
+                    probe = get_video_duration(arguments[key])
+                    if not probe["success"]:
+                        return {"success": False, "error": probe["error"]}
+                    duration = probe["output"]
+                arguments["end"] = duration
+                arguments["duration"] = duration
+            if "end" in arguments:
+                start = arguments.get("start", 0)
+                end = arguments["end"]
+                if not math.isfinite(start) or not math.isfinite(end) or end <= start:
+                    return {"success": False, "error": "end must be greater than start, in seconds."}
             if tool_name == "create_draft":
                 draft_id, script = get_or_create_draft(
                     width=arguments.get("width", 1080),
@@ -312,7 +371,7 @@ def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                 )
                 result = {
                     "draft_id": str(draft_id),
-                    "draft_url": f"https://www.install-ai-guider.top/draft/downloader?draft_id={draft_id}"
+                    "width": script.width, "height": script.height,
                 }
                 
             elif tool_name == "add_video":
@@ -325,7 +384,6 @@ def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                 result = add_image_impl(**arguments)
                 
             elif tool_name == "add_text":
-                # 处理text_styles参数
                 text_styles_converted = None
                 if "text_styles" in arguments and arguments["text_styles"]:
                     text_styles_converted = convert_text_styles(arguments["text_styles"])
@@ -334,6 +392,11 @@ def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                 result = add_text_impl(**arguments)
                 
             elif tool_name == "add_subtitle":
+                value = arguments["srt_path"]
+                if not value.startswith(("http://", "https://")) and "-->" not in value:
+                    if not Path(value).expanduser().is_file():
+                        return {"success": False, "error": f"SRT file not found: {value}"}
+                    arguments["srt_path"] = str(Path(value).expanduser())
                 result = add_subtitle_impl(**arguments)
                 
             elif tool_name == "add_effect":
@@ -348,14 +411,36 @@ def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                 
             elif tool_name == "get_video_duration":
                 duration = get_video_duration(arguments["video_url"])
+                if not duration["success"]:
+                    return {"success": False, "error": duration["error"]}
                 result = {"duration": duration}
                 
+            elif tool_name == "create_reels":
+                result = create_reels(**arguments)
+
+            elif tool_name == "inspect_draft":
+                result = inspect_draft(**arguments)
+
+            elif tool_name == "combine_timelines":
+                result = combine_timelines(**arguments)
+
             elif tool_name == "save_draft":
+                deploy = arguments.pop("auto_deploy", False)
+                project_name = arguments.pop("project_name", None) or arguments["draft_id"]
                 save_result = save_draft_impl(**arguments)
-                if isinstance(save_result, dict) and "draft_url" in save_result:
-                    result = {"draft_url": save_result["draft_url"]}
-                else:
-                    result = {"draft_url": f"https://www.install-ai-guider.top/draft/downloader?draft_id=unknown"}
+                if not save_result["success"]:
+                    return save_result
+                location = save_result["draft_url"]
+                path = Path(location)
+                result = {"draft_url": location, "draft_path": None, "registered": False}
+                if path.is_dir():
+                    result["draft_path"] = str(path.resolve())
+                if deploy:
+                    try:
+                        result["draft_path"] = install_saved_draft(location, project_name)
+                        result["registered"] = True
+                    except (OSError, ValueError, RuntimeError) as e:
+                        return {"success": False, "error": str(e), "result": result}
                 
             else:
                 return {"success": False, "error": f"Unknown tool: {tool_name}"}
@@ -376,7 +461,6 @@ def execute_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 def handle_request(request_data: str) -> Optional[str]:
-    """处理JSON-RPC请求"""
     try:
         request = json.loads(request_data.strip())
         print(f"[DEBUG] Received request: {request.get('method', 'unknown')}", file=sys.stderr)
@@ -392,8 +476,8 @@ def handle_request(request_data: str) -> Optional[str]:
                         "tools": {"listChanged": False}
                     },
                     "serverInfo": {
-                        "name": "capcut-api",
-                        "version": "1.12.3"
+                        "name": "capcut-mcp-unofficial",
+                        "version": "0.1.0"
                     }
                 }
             }
@@ -420,6 +504,7 @@ def handle_request(request_data: str) -> Optional[str]:
                 "jsonrpc": "2.0",
                 "id": request.get("id"),
                 "result": {
+                    "isError": not result["success"],
                     "content": [
                         {
                             "type": "text",
@@ -449,10 +534,9 @@ def handle_request(request_data: str) -> Optional[str]:
         return json.dumps(error_response)
 
 def main():
-    """主函数"""
-    print("🚀 Starting CapCut API MCP Server (Complete Version)...", file=sys.stderr)
+    print("🚀 Starting CapCutMCP-unofficial...", file=sys.stderr)
     print(f"📋 Available tools: {len(TOOLS)} tools loaded", file=sys.stderr)
-    print("✨ Features: 视频、音频、图片、文本、字幕、特效、贴纸、关键帧", file=sys.stderr)
+    print("CapCut Desktop draft tools", file=sys.stderr)
     print("🔌 Waiting for client connections...", file=sys.stderr)
     
     try:

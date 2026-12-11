@@ -1,7 +1,7 @@
-import pyJianYingDraft as draft
-from util import generate_draft_url, hex_to_rgb
+import capcut_draft as draft
+from util import hex_to_rgb
 from create_draft import get_or_create_draft
-from pyJianYingDraft.text_segment import TextBubble, TextEffect
+from capcut_draft.text_segment import TextBubble, TextEffect
 from typing import Optional
 import requests
 import os
@@ -165,5 +165,5 @@ def add_subtitle_impl(
 
     return {
         "draft_id": draft_id,
-        "draft_url": generate_draft_url(draft_id)
+
     }

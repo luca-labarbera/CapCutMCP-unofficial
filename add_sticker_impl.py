@@ -1,9 +1,8 @@
-import pyJianYingDraft as draft
-from pyJianYingDraft import trange
+import capcut_draft as draft
+from capcut_draft import trange
 from typing import Optional, Dict
-from pyJianYingDraft import exceptions
+from capcut_draft import exceptions
 from create_draft import get_or_create_draft
-from util import generate_draft_url
 
 def add_sticker_impl(
     resource_id: str,
@@ -82,5 +81,5 @@ def add_sticker_impl(
 
     return {
         "draft_id": draft_id,
-        "draft_url": generate_draft_url(draft_id)
+
     }

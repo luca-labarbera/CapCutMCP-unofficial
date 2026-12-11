@@ -1,12 +1,9 @@
-import shutil
-import subprocess
-import json
+import ntpath
 import re
 import os
 import hashlib
 import functools
 import time
-from settings.local import DRAFT_DOMAIN, PREVIEW_ROUTER, IS_CAPCUT_ENV
 
 def hex_to_rgb(hex_color: str) -> tuple:
     """Convert hexadecimal color code to RGB tuple (range 0.0-1.0)"""
@@ -28,26 +25,12 @@ def is_windows_path(path):
     return re.match(r'^[a-zA-Z]:\\|\\\\', path) is not None
 
 def build_draft_asset_path(draft_folder: str, draft_id: str, asset_type: str, material_name: str) -> str:
-    """Build the path Jianying/CapCut should use for a material inside a draft."""
+    """Build the path CapCut should use for a material inside a draft."""
     if is_windows_path(draft_folder):
-        if os.name == 'nt':
-            return os.path.join(draft_folder, draft_id, "assets", asset_type, material_name)
-
-        windows_drive, windows_path = re.match(r'([a-zA-Z]:)(.*)', draft_folder).groups()
-        parts = [p for p in windows_path.split('\\') if p]
-        return os.path.join(f"{windows_drive}\\", *parts, draft_id, "assets", asset_type, material_name).replace('/', '\\')
+        return ntpath.join(draft_folder, draft_id, "assets", asset_type, material_name)
 
     return os.path.join(draft_folder, draft_id, "assets", asset_type, material_name)
 
-
-def zip_draft(draft_id):
-    current_dir = os.path.dirname(os.path.abspath(__file__))
-    # Compress folder
-    zip_dir = os.path.join(current_dir, "tmp/zip")
-    os.makedirs(zip_dir, exist_ok=True)
-    zip_path = os.path.join(zip_dir, f"{draft_id}.zip")
-    shutil.make_archive(os.path.join(zip_dir, draft_id), 'zip', os.path.join(current_dir, draft_id))
-    return zip_path
 
 def url_to_hash(url, length=16):
     """
@@ -90,6 +73,3 @@ def timing_decorator(func_name):
                 raise
         return wrapper
     return decorator
-
-def generate_draft_url(draft_id):
-    return f"{DRAFT_DOMAIN}{PREVIEW_ROUTER}?draft_id={draft_id}&is_capcut={1 if IS_CAPCUT_ENV else 0}"

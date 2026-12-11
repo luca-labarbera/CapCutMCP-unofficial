@@ -1,5 +1,5 @@
 from collections import OrderedDict
-import pyJianYingDraft as draft
+import capcut_draft as draft
 from typing import Dict
 
 # Modify global variable, use OrderedDict to implement LRU cache, limit the maximum number to 10000

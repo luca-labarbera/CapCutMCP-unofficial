@@ -1,6 +1,8 @@
 import subprocess
 import json
+import os
 import time
+from urllib.parse import urlsplit
 
 def get_video_duration(video_url):
     """
@@ -9,8 +11,12 @@ def get_video_duration(video_url):
     :return: Video duration (seconds)
     """
     
-    # Define retry count and wait time for each retry
-    max_retries = 3
+    remote = urlsplit(video_url).scheme in {"http", "https"}
+    if not remote:
+        video_url = os.path.abspath(os.path.expanduser(video_url))
+        if not os.path.isfile(video_url):
+            return {"success": False, "output": 0, "error": f"Media file not found: {video_url}"}
+    max_retries = 3 if remote else 1
     retry_delay_seconds = 1 # 1 second interval between retries
     timeout_seconds = 10 # Set timeout for each attempt
 
